@@ -9,68 +9,66 @@
 \hyphenation{XCCNet Kermany Grad-CAM}
 \begin{document}
 \title{Reproducing XCCNet for Pediatric Pneumonia: Focal Loss Does Not Help, and the Lung Mask Hurts}
-\author{\IEEEauthorblockN{Kartik Yadav, Gangadhar Yadav, and Sahil Sarawgi}}
+\author{\IEEEauthorblockN{Kartik Yadav, Sahil Sarawgi, and Gangadhar Yadav}}
 \maketitle
 
 \begin{abstract}
-We reproduce XCCNet for pneumonia-versus-normal classification on the Kermany pediatric chest X-rays. XCCNet uses a dilated CNN and a frozen CLIP encoder. The code is not public. We rebuild the model from the paper without the GAN and without rib suppression. Our first run on the stratified 80/10/10 split reaches 94.87\% test accuracy. The paper reports 97.18\% for that setting. Its precision and recall imply 94.84\% accuracy at our class mix.
+This report covers our attempt to rebuild XCCNet for pediatric pneumonia classification on the Kermany chest X-ray set. The published model pairs a dilated CNN with a frozen CLIP encoder. No code was released, so we worked from the paper and left out the GAN and rib-suppression stages, which we could not reconstruct from the text alone. On a stratified 80/10/10 split our first training run hit 94.87\% test accuracy. The paper quotes 97.18\% for a comparable setup, yet the precision and recall it lists imply only 94.84\% once you apply our class mix, so the gap is smaller than it first looks.
 
-Most errors are normal films that the model calls pneumonia. Before the code, we predicted that focal loss would raise specificity from 85\% to 88--91\%. Over three seeds, specificity fell to 79.1\%. AUC stayed at 0.975, against 0.978 for cross-entropy. With the threshold tuned on validation, both losses reach the same specificity. Focal loss only rescaled the scores.
+Most mistakes land on normal films that the network tags as pneumonia. We guessed, before writing any focal-loss code, that switching from cross-entropy would lift specificity from about 85\% into the 88--91\% range. Across three seeds it fell to 79.1\% instead. AUC barely moved (0.975 versus 0.978). Once we retuned the decision threshold on the validation set, both losses reached the same specificity; focal loss had mainly stretched the score distribution.
 
-A second ablation removes the lung mask. Accuracy rises from 92.7\% to 95.8\%, against our prediction. AUC rises from 0.978 to 0.993. Grad-CAM and the mask coverage suggest that the adult-trained mask cuts off lung tissue in child films. We make no clinical claim.
+We also tried dropping the lung mask. Accuracy went from 92.7\% to 95.8\%, which is the opposite of what we expected. AUC climbed from 0.978 to 0.993. Grad-CAM maps and mask-coverage numbers point to an adult-trained segmenter that often clips lung tissue on children's films. Nothing here is a clinical claim.
 \end{abstract}
 \begin{IEEEkeywords}
 Pediatric pneumonia, chest X-ray, reproduction, focal loss, lung segmentation, Grad-CAM.
 \end{IEEEkeywords}
 
 \section{Introduction}
-Pneumonia is a leading cause of death in children under five. A chest X-ray is the usual first test. A trained radiologist reads the film. Kermany \textit{et al.} released 5{,}856 pediatric chest X-rays from Guangzhou in 2018~\cite{kermany2018}. Many deep learning papers report pneumonia-versus-normal accuracy on this set. The reported range is 86\% to above 99\%.
+Pneumonia still kills a large share of children under five, and a chest film is usually the first image a clinician orders. Someone has to read that film. In 2018 Kermany \textit{et al.} put out 5{,}856 pediatric chest X-rays collected in Guangzhou~\cite{kermany2018}, and a long string of deep-learning papers has since treated pneumonia-versus-normal classification on that release as a benchmark. Published accuracies sit anywhere from the mid-80s to just over 99\%.
 
-These numbers are hard to compare. Papers that keep the official 624-patient test report 86\% to 95\%~\cite{kermany2018,rajaraman2018,salehi2021,ayan2021}. Papers that pool the data and use an 80/10/10 split report about 99\%~\cite{raghaw2024,choudhury2026}. Most papers report accuracy, precision, recall, and F1. Few papers report specificity or AUC. Pneumonia films outnumber normal films by about 3 to 1, so accuracy can hide errors on the normal class.
+Those figures are awkward to line up. Groups that keep the official 624-patient test tend to land between 86\% and 95\%~\cite{kermany2018,rajaraman2018,salehi2021,ayan2021}. Groups that dump everything into one pool and draw an 80/10/10 split often report numbers near 99\%~\cite{raghaw2024,choudhury2026}. Accuracy, precision, recall, and F1 show up almost everywhere; specificity and AUC show up much less often. Pneumonia cases outnumber normal ones by roughly three to one, so a high accuracy can hide a weak normal-class rate.
 
-We reproduce XCCNet~\cite{raghaw2024} on the paper's split. We add specificity and AUC. Our model makes most of its errors on normal films. We test one change, focal loss~\cite{lin2017}. We stated the prediction before we wrote the code.
+We set out to reproduce XCCNet~\cite{raghaw2024} on the split used in that paper, and we added specificity and AUC because those were the metrics our errors kept pointing at. The network's usual failure mode is a normal film called pneumonia. Before we touched the loss function we wrote down a prediction: focal loss~\cite{lin2017} ought to cut those false positives. We also compared both losses at a validation-tuned threshold so a pure score rescaling would not look like a real learning gain, and we ran one ablation with the lung mask turned off.
 
-We compare focal loss with the baseline at a threshold tuned on validation. This comparison shows whether a gain is only a shift of the threshold. We also run one ablation with the lung mask removed.
-
-We make three contributions. We reimplement XCCNet without its GAN and rib suppressor, and we report specificity and AUC. We check the paper's accuracy against its own precision and recall. We test a focal-loss hypothesis that we stated in advance, with a threshold control, a lung-mask ablation, and a failure analysis.
+What we end up claiming is modest. We reimplemented the parts of XCCNet that the paper specifies clearly enough to build, without the GAN or rib suppressor, and we report specificity and AUC alongside the usual scores. We checked the paper's stated accuracy against the accuracy implied by its own precision and recall. We then tested the focal-loss idea we had already committed to, with a threshold control, a mask ablation, and a look at where the model fails.
 
 \section{Related Work}
-Kermany \textit{et al.} froze an ImageNet Inception V3. They reached 92.8\% accuracy and 96.8\% AUC on the 624-patient test~\cite{kermany2018}. Rajaraman \textit{et al.} cropped the lungs with an atlas, and accuracy rose to 96.2\%~\cite{rajaraman2018}. Stephen \textit{et al.} trained a small CNN from scratch~\cite{stephen2019}. Rahman \textit{et al.} compared four ImageNet networks, and DenseNet201 gave the best result~\cite{rahman2020}. Salehi \textit{et al.} used SMOTE and warned that films from one child can occur in the train set and in the test set~\cite{salehi2021}.
+Kermany's own baseline froze an ImageNet Inception V3 and reached 92.8\% accuracy with 96.8\% AUC on the 624-patient test~\cite{kermany2018}. Rajaraman \textit{et al.} cropped lungs with an atlas and pushed accuracy to 96.2\%~\cite{rajaraman2018}. Stephen \textit{et al.} trained a small CNN from scratch~\cite{stephen2019}. Rahman \textit{et al.} compared several ImageNet backbones; DenseNet201 came out ahead~\cite{rahman2020}. Salehi \textit{et al.} added SMOTE and flagged a quieter problem: films from the same child can drift into both train and test~\cite{salehi2021}.
 
-Ayan \textit{et al.} and Kundu \textit{et al.} used ensembles, and the accuracy of Kundu \textit{et al.} fell from 98.81\% to 86.95\% on RSNA films~\cite{ayan2021,kundu2021}. Chauhan \textit{et al.} used class weights in a network with 388k parameters~\cite{chauhan2025}. Choudhury fine-tuned ResNet50 to 99.43\% on an 80/10/10 split~\cite{choudhury2026}. XCCNet joins a dilated CNN, CLIP~\cite{radford2021}, a contrastive term, a GAN for extra normal films, and rib suppression. XCCNet reports 99.76\%~\cite{raghaw2024}. None of these ten papers uses focal loss.
+Ensembles show up in Ayan \textit{et al.} and Kundu \textit{et al.}; Kundu's accuracy dropped from 98.81\% on Kermany to 86.95\% once they moved to RSNA films~\cite{ayan2021,kundu2021}. Chauhan \textit{et al.} trained a 388k-parameter network with class weights~\cite{chauhan2025}. Choudhury fine-tuned ResNet50 to 99.43\% on an 80/10/10 pool~\cite{choudhury2026}. XCCNet itself stacks a dilated CNN, CLIP~\cite{radford2021}, a contrastive term, a GAN meant to invent extra normal films, and a rib-suppression stage, and it reports 99.76\%~\cite{raghaw2024}. Among the ten papers we read for this project, none used focal loss.
 
 \section{Method}
 \subsection{Baseline}
-The spatial branch has five dilated $3\times3$ convolution blocks. The dilation is 2, and the filter count goes from 32 to 512. Each block has batch norm, ReLU, $2\times2$ pooling, and dropout 0.1. A $1\times1$ convolution maps the final $8\times8\times512$ map to 2{,}304 values.
+The spatial branch is five dilated $3\times3$ convolution blocks. Dilation stays at 2 while the channel count climbs from 32 to 512. Each block carries batch norm, ReLU, $2\times2$ pooling, and dropout of 0.1. A $1\times1$ convolution flattens the final $8\times8\times512$ map into 2{,}304 values.
 
-The global branch is a frozen CLIP ViT-B/32~\cite{radford2021}. Its output has 512 values. We join the two vectors (2{,}816 values). A two-layer head with a sigmoid output reads the joined vector. The loss is Eq.~15 from the paper:
+The global branch is a frozen CLIP ViT-B/32~\cite{radford2021} that emits 512 values. We concatenate the two vectors (2{,}816 total) and pass them through a two-layer head with a sigmoid output. Training follows Eq.~15 from the paper:
 \begin{equation}
 L = \phi\,L_{\text{con}} + (1-\phi)\,L_{\text{cls}} + \lambda\,L_{1},\qquad \phi = \tfrac{1}{e+1},
 \end{equation}
-$L_{\text{con}}$ is a symmetric InfoNCE loss between the two branches. $L_{\text{cls}}$ is binary cross-entropy. The symbol $e$ is the epoch. We resize each image to $256\times256$. We enhance each image with CLAHE (clip 2.0, $8\times8$ tiles). A lung mask from the public ChestX-Det PSPNet~\cite{cohen2022} sets pixels outside the lungs to zero.
+where $L_{\text{con}}$ is a symmetric InfoNCE term between the branches, $L_{\text{cls}}$ is binary cross-entropy, and $e$ is the current epoch. Every image is resized to $256\times256$ and run through CLAHE (clip limit 2.0, $8\times8$ tiles). Pixels outside the lungs are zeroed with a public ChestX-Det PSPNet mask~\cite{cohen2022}.
 
-Kermany has no masks for the ResUNet++ in the paper. A weighted sampler balances the two classes in each batch. Training uses Adam at $10^{-4}$ and a batch size of 16. On a validation plateau, the learning rate falls to $0.3$ times its value. Early stopping uses a patience of 5 epochs.
+Kermany does not ship the masks that the paper's ResUNet++ would need, so the PSPNet was our stand-in. A weighted sampler keeps each batch roughly balanced. We train with Adam at $10^{-4}$ and batch size 16; the learning rate drops by a factor of 0.3 on a validation plateau, and early stopping waits five epochs.
 
-\textit{Not reproduced.} The paper gives no layer sizes and no weights for the GAN. Rib suppression needs paired bone-suppressed images. Kermany does not contain those images.
+\textit{What we could not rebuild.} The paper never gives layer sizes or weights for the GAN. Rib suppression needs paired bone-suppressed images, and Kermany does not include them. Those two stages stay out of our code.
 
 \subsection{Our change: focal loss}
-We replace binary cross-entropy in $L_{\text{cls}}$ with focal loss~\cite{lin2017}:
+Inside $L_{\text{cls}}$ we swap binary cross-entropy for focal loss~\cite{lin2017}:
 \begin{equation}
 L_{\text{focal}} = -(1-p_t)^{\gamma}\log p_t,\qquad \gamma = 2,
 \end{equation}
-$p_t$ is the predicted probability of the true class. A film that the model already classifies correctly at $p_t = 0.95$ keeps only $0.0025$ of its loss. No other setting changes.
+with $p_t$ the predicted probability of the true class. A film already scored at $p_t = 0.95$ keeps only $0.0025$ of its loss contribution. Everything else in the pipeline stays fixed.
 
-\textit{Hypothesis and prediction (stated before the code).} Most errors are normal films that look a little like pneumonia. Focal loss moves the gradient toward hard films. Specificity should rise from 85\% to 88--91\%. Sensitivity should stay within 1 point, and AUC should stay within $\pm0.005$. We noted one risk. The sampler already balances the classes.
+\textit{Hypothesis (written before the code).} Looking at the baseline mistakes, we thought most false positives were borderline normal films. Focal loss should push gradient onto those harder cases, so specificity ought to move from 85\% toward 88--91\% while sensitivity stays within a point and AUC within $\pm0.005$. We also wrote down a risk: the sampler already balances the classes, which might leave focal loss with little left to fix.
 
 \subsection{Controls}
-Row A$'$ uses the saved baseline scores. Its threshold maximises sensitivity plus specificity on the validation set (Youden's J). This row needs no new training. If focal loss beats row A$'$, then the change altered what the model learned. If focal loss does not beat row A$'$, then the change only moved the threshold. Row C removes the lung mask. We predicted a fall in accuracy of 0.5--2 points, because the model can use text markers and edges when the mask is absent.
+Row A$'$ reuses the saved baseline scores and only changes the threshold. That threshold maximises sensitivity plus specificity on validation (Youden's J), so no retraining is involved. If focal loss beats A$'$, the change altered what the model learned; if it does not, we mainly moved the cut-off. Row C drops the lung mask. Our prediction there was a 0.5--2 point accuracy drop, on the theory that text markers and film edges would distract the network once the mask was gone.
 
 \section{Experiments}
-\textit{Data.} The films are the Kaggle mirror of Kermany~\cite{kermany2018}: 1{,}583 normal films and 4{,}273 pneumonia films. We pool the films and split them 80/10/10 per class with seed 42. The train set has 4{,}686 films. The validation set has 585 films. The test set has 585 films (427 pneumonia, 158 normal). Every run uses the same split.
+\textit{Data.} We use the Kaggle mirror of Kermany~\cite{kermany2018}: 1{,}583 normal and 4{,}273 pneumonia films. After pooling, we split 80/10/10 within each class with seed 42, which gives 4{,}686 train, 585 validation, and 585 test films (427 pneumonia, 158 normal). Every later run sees that same split.
 
-\textit{Protocol.} We train each row with three seeds (42, 1, and 2). Validation accuracy selects the epoch. We evaluate the test set once per run. Pneumonia is the positive class. Sensitivity is recall on pneumonia films. Specificity is recall on normal films.
+\textit{Protocol.} Each table row is trained with three seeds (42, 1, and 2). Validation accuracy picks the checkpoint. The test set is evaluated once per run. Pneumonia is the positive class, so sensitivity is pneumonia recall and specificity is normal-film recall.
 
-The hardware is one free Colab T4 GPU. A run takes 3--10 minutes after the image cache exists.
+Hardware was a free Colab T4. Once the image cache existed, a run finished in three to ten minutes.
 
 \begin{table}[t]
 \caption{Test results, mean $\pm$ std over three seeds. FP and FN are mean counts out of 158 normal films and 427 pneumonia films.}
@@ -110,41 +108,39 @@ C & Acc $-$0.5 to $-$2 & Acc $+$3.1 (wrong) \\
 
 \section{Results and Discussion}
 \subsection{Focal loss}
-Table~\ref{tab:ablation} shows a drop in specificity of 6.5 points with focal loss. Sensitivity rose by 1.0 point. AUC did not change beyond the variation across seeds. The specificity prediction was wrong. The AUC prediction was right (Table~\ref{tab:pred}).
+Table~\ref{tab:ablation} is blunt about it: specificity drops 6.5 points under focal loss, sensitivity rises about one point, and AUC stays inside seed-to-seed noise. So the specificity half of our prediction was wrong; the AUC half held (Table~\ref{tab:pred}).
 
-The scores explain this result. With cross-entropy, 78\% of test films score below 0.1 or above 0.9. With focal loss, 35\% of test films score in that range. The median normal film moves from 0.08 to 0.35. Focal loss gives easy films less weight, and the scores move toward the middle. The sampler gives the model equal counts of each class.
+Looking at the raw scores helps. With cross-entropy, 78\% of test films sit below 0.1 or above 0.9. With focal loss that share falls to 35\%. The median normal score drifts from 0.08 up to 0.35. Easy examples lose weight, the probabilities crowd toward the middle, and the sampler is already feeding equal class counts each batch. Pneumonia films still dominate whatever loss remains, so more normal films drift past 0.5.
 
-Pneumonia films still hold more of the remaining loss, so more normal films cross 0.5. We tune the threshold on the validation set for both models. Both models reach 90.1\% specificity. Focal loss has a slightly lower sensitivity (92.4\% against 93.3\%). Row B does not beat row A$'$. Focal loss rescaled the scores, and the rank order of the films stayed the same.
-
-The noted risk occurred. The sampler already balanced the two classes.
+When we retune the threshold on validation for both models, specificity lands at 90.1\% either way. Focal loss is a little softer on sensitivity (92.4\% against 93.3\%). Row B never beats row A$'$. The ranking of films barely changed; the loss mainly rescaled the numbers. The risk we had noted beforehand is exactly what showed up.
 
 \subsection{Lung mask}
-When we removed the mask, every metric rose. This result disagrees with our prediction. Accuracy rose by 3.1 points. False negatives fell from 20.0 to 8.7. The spread across seeds became smaller.
+Taking the mask out improved every metric we tracked, which surprised us. Accuracy rose 3.1 points. Mean false negatives fell from 20.0 to 8.7, and the spread across seeds shrank.
 
-Adult films at $512\times512$ supplied the training data for that mask model. We run that model on child films at $256\times256$. In seed 42 of row A, normal films in the quarter with the smallest masks have a 23.4\% error rate. The other normal films have a 14.4\% error rate. Fig.~\ref{fig:failA} shows normal films with a missing lower lobe, or with most of one lung absent. Those scores are 0.93--0.98.
+The mask network was trained on adult films at $512\times512$. We apply it to child films at $256\times256$. In seed 42 of row A, normal films whose masks covered the least area had a 23.4\% error rate; the rest of the normal films sat at 14.4\%. Fig.~\ref{fig:failA} shows several normals where a lower lobe is gone or most of one lung is blacked out, yet the model still scores 0.93--0.98.
 
-Grad-CAM often marks the mask edge, the diaphragm line, and the black area below the lungs. A higher score with the mask removed does not prove a better model. With the mask removed, the model can also use the ``R'' marker, the film borders, and body size. Some row C failures have Grad-CAM marks in the lower corners (Fig.~\ref{fig:failC}). Films from one hospital cannot separate a real lung finding from such a shortcut.
+Grad-CAM often lights up the mask edge, the diaphragm line, and the black region below the lungs. Higher scores without the mask do not automatically mean a cleaner decision. The unmasked model can lean on the ``R'' marker, the film border, or body size. A few row-C misses put Grad-CAM mass in the lower corners (Fig.~\ref{fig:failC}). With films from only one hospital we cannot separate a real finding from that kind of shortcut.
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/failures_A.png}
-\caption{Row A (baseline, seed 42): the ten test errors with the highest confidence. The top row is the input after CLAHE and the lung mask, with the true label and the predicted probability. The bottom row is Grad-CAM. On several normal films, the mask removes part of the lung.}
+\caption{Row A (baseline, seed 42): the ten test errors with the highest confidence. Top: input after CLAHE and the lung mask, with the true label and predicted probability. Bottom: Grad-CAM. On several normal films the mask removes part of the lung.}
 \label{fig:failA}
 \end{figure*}
 
 \begin{figure*}[t]
 \centering
 \includegraphics[width=\textwidth]{figures/failures_C.png}
-\caption{Row C (no lung mask, seed 42): the ten test errors with the highest confidence. Some Grad-CAM marks lie in the lower corners, outside the lungs.}
+\caption{Row C (no lung mask, seed 42): the ten test errors with the highest confidence. Some Grad-CAM marks sit in the lower corners, outside the lungs.}
 \label{fig:failC}
 \end{figure*}
 
 \subsection{Failure analysis}
-In every row, the most common error is a normal film that the model calls pneumonia (Fig.~\ref{fig:cm}). Kaggle file names label each pneumonia film as bacterial or viral. We did not train on that split. For row A, recall is 85.7\% on normal films, 96.5\% on bacterial films, and 93.4\% on viral films.
+Across every row, the modal error is still a normal film labeled pneumonia (Fig.~\ref{fig:cm}). Kaggle filenames mark bacterial versus viral pneumonia; we never trained on that split, but we checked recall afterward. For row A it was 85.7\% on normals, 96.5\% on bacterial films, and 93.4\% on viral ones.
 
-Viral pneumonia is a faint haze across both lungs. A viral film is closer to a normal film than a dense bacterial patch is. Ayan \textit{et al.} report the same weak viral class~\cite{ayan2021}.
+Viral pneumonia often looks like a faint haze across both lungs. That pattern sits closer to a normal film than a dense bacterial patch does, and Ayan \textit{et al.} already noted the same weak viral class~\cite{ayan2021}.
 
-The most confident miss in row A has $p = 0.02$. That film shows pneumonia, and the lungs look clear after CLAHE. The case may be very mild, or the label may be wrong. We cannot tell without a radiologist.
+The most confident miss in row A scored $p = 0.02$. The film is labeled pneumonia, yet after CLAHE the lungs look nearly clear. It may be a very mild case, or the label may be wrong. Without a radiologist we cannot settle that.
 
 \begin{figure}[t]
 \centering
@@ -161,23 +157,23 @@ The most confident miss in row A has $p = 0.02$. That film shows pneumonia, and 
 \end{figure}
 
 \subsection{Reproduction gap}
-The paper reports 97.18\% accuracy, 94.52\% precision, and 98.65\% recall for its setting without the GAN~\cite{raghaw2024}. At our mix of 427 pneumonia films and 158 normal films, that precision and recall give 94.84\% accuracy. Our first run reached 94.87\%. The value 97.18\% fits only a test set with a different class mix. In that first run, file order depended on the disk. We could not rebuild that split.
+For the no-GAN setting the paper lists 97.18\% accuracy, 94.52\% precision, and 98.65\% recall~\cite{raghaw2024}. Plug those precision and recall numbers into a test set with our mix (427 pneumonia, 158 normal) and you get 94.84\% accuracy. Our first run landed at 94.87\%. The 97.18\% figure only fits a test set with a different class balance. That early run also depended on disk file order, and we could not rebuild the exact split later.
 
-We sorted the files before the later split. On that fixed split, the baseline averages 92.71\%. Part of the drop of about 2 points comes from which films enter the test set. Across seeds, specificity moves from 82.9\% to 89.2\%. A comparison that uses only one seed would not be reliable.
+Once we sorted filenames before splitting, the baseline averaged 92.71\% on the fixed split. Roughly two points of the drop come from which films landed in the test fold. Specificity alone swings from 82.9\% to 89.2\% across seeds, so a one-seed comparison would be shaky.
 
-Other differences from the paper remain. Those differences are the absent GAN, the absent rib suppressor, the stand-in lung mask, and the learning rate. We use $10^{-4}$ rather than $10^{-6}$, because our CNN trains from scratch.
+Gaps relative to the paper remain: no GAN, no rib suppressor, a substitute lung mask, and a learning rate of $10^{-4}$ instead of $10^{-6}$, chosen because our CNN trains from scratch.
 
 \section{Limitations}
-All films come from one hospital. The children are 1 to 5 years old. There is no external test. We cannot say whether row C uses lung findings or shortcuts.
+Every film comes from one hospital, and the children are aged one to five. There is no external test set. We also cannot say whether row C is reading lung texture or leaning on shortcuts outside the lung field.
 
-We use the pooled 80/10/10 split from the paper. We do not use the official 624-patient test. The split assigns films, and the split does not assign children. The 427 pneumonia test films come from 373 children, and 46 of those children have two or more films in the test set. Other films from the same child are likely in the training set as well~\cite{salehi2021}. This overlap can raise the score of every row.
+We followed the paper's pooled 80/10/10 split rather than the official 624-patient test. The split is by film, not by child. The 427 pneumonia test films come from 373 children; 46 of those children contribute two or more test films, and other films from the same child likely sit in training~\cite{salehi2021}. That leakage can inflate every row.
 
-We ran three seeds on one split. Early stopping on validation accuracy selected epoch 2 in several runs. A different stopping rule could change the numbers. The lung mask is a substitute for the ResUNet++ from the paper. We make no clinical claim.
+We only ran three seeds on one split. Early stopping on validation accuracy sometimes picked epoch 2. A different stopping rule could move the numbers. The lung mask stands in for the paper's ResUNet++. We make no clinical claim.
 
 \section{Conclusion}
-We rebuilt XCCNet without its GAN and without its rib suppressor. Our accuracy matches the accuracy implied by the precision and recall in the paper. We stated the hypothesis before the code. The hypothesis said that focal loss would cut false positives on normal films. That hypothesis was wrong. Focal loss rescaled the scores, and AUC did not change.
+We rebuilt the parts of XCCNet we could specify from the paper, without the GAN and without rib suppression. Our accuracy lines up with the accuracy implied by the paper's own precision and recall. The focal-loss hypothesis we wrote down before coding did not hold: it was supposed to cut false positives on normal films, and instead it mainly rescaled scores while leaving AUC alone.
 
-A tuned threshold gave the same specificity. We then removed the adult-trained lung mask. AUC rose from 0.978 to 0.993. The rise agrees with a mask that cuts lung tissue on child films. Shortcuts outside the lungs may also explain part of the rise. The next work is a mask trained on pediatric films, the official 624-patient test, and a test on films from another hospital.
+A validation-tuned threshold erased the specificity gap between the two losses. Removing the adult-trained lung mask then raised AUC from 0.978 to 0.993, which fits a segmenter that clips tissue on pediatric films, though shortcuts outside the lungs may explain some of the gain as well. Sensible next steps are a pediatric-trained mask, the official 624-patient test, and films from a second hospital.
 
 \begin{thebibliography}{00}
 \bibitem{kermany2018} D.~S. Kermany, M.~Goldbaum, W.~Cai \textit{et al.}, ``Identifying medical diagnoses and treatable diseases by image-based deep learning,'' \textit{Cell}, vol.~172, no.~5, pp.~1122--1131.e2, 2018.
